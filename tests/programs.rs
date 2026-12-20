@@ -11,7 +11,12 @@ fn tmp() -> PathBuf {
 }
 
 fn unique(name: &str) -> String {
-    format!("{}-{}-{}", name, std::process::id(), SEQ.fetch_add(1, Ordering::SeqCst))
+    format!(
+        "{}-{}-{}",
+        name,
+        std::process::id(),
+        SEQ.fetch_add(1, Ordering::SeqCst)
+    )
 }
 
 fn compiler() -> String {
@@ -21,7 +26,9 @@ fn compiler() -> String {
 fn build(name: &str) -> PathBuf {
     let dir = tmp().join("bin");
     std::fs::create_dir_all(&dir).unwrap();
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/progs").join(format!("{}.c", name));
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/progs")
+        .join(format!("{}.c", name));
     let out = dir.join(unique(name));
     let st = Command::new(compiler())
         .args(["-O1", "-g", "-w", "-o"])
@@ -61,7 +68,11 @@ fn explore(name: &str) -> (Value, PathBuf) {
         .output()
         .unwrap();
     let code = o.status.code().unwrap_or(-1);
-    assert!(code == 0 || code == 1, "errpath failed: {}", String::from_utf8_lossy(&o.stderr));
+    assert!(
+        code == 0 || code == 1,
+        "errpath failed: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
     let v: Value = serde_json::from_slice(&o.stdout).expect("json report");
     (v, out.join("report.json"))
 }
@@ -98,8 +109,17 @@ fn ignored_write_result_is_silent_data_loss() {
     for r in silent {
         assert_eq!(r["syscall"], "write");
         assert_eq!(r["exit"], "exit 0");
-        let changes: Vec<&str> = r["changes"].as_array().unwrap().iter().map(|c| c.as_str().unwrap()).collect();
-        assert!(changes.contains(&"out.txt: truncated 8192 -> 0 bytes"), "{:?}", changes);
+        let changes: Vec<&str> = r["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c.as_str().unwrap())
+            .collect();
+        assert!(
+            changes.contains(&"out.txt: truncated 8192 -> 0 bytes"),
+            "{:?}",
+            changes
+        );
     }
     assert!(runs(&v, "error").iter().any(|r| r["syscall"] == "close"));
 }
@@ -135,7 +155,9 @@ fn retry_loop_on_any_error_hangs() {
     assert_eq!(hang.len(), 1);
     assert_eq!(hang[0]["syscall"], "read");
     assert_eq!(hang[0]["errno"], "EIO");
-    assert!(runs(&v, "ok").iter().any(|r| r["syscall"] == "read" && r["errno"] == "EINTR"));
+    assert!(runs(&v, "ok")
+        .iter()
+        .any(|r| r["syscall"] == "read" && r["errno"] == "EINTR"));
 }
 
 #[test]
@@ -164,7 +186,11 @@ fn replay_reproduces_the_truncated_file() {
     let text = String::from_utf8_lossy(&o.stdout);
     assert!(text.contains("exit status: 0"), "{}", text);
     assert!(text.contains("outcome: silent"), "{}", text);
-    assert!(text.contains("out.txt: truncated 8192 -> 0 bytes"), "{}", text);
+    assert!(
+        text.contains("out.txt: truncated 8192 -> 0 bytes"),
+        "{}",
+        text
+    );
 }
 
 #[test]

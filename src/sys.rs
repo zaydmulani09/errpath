@@ -352,7 +352,10 @@ pub fn errno_name(e: i32) -> String {
 }
 
 pub fn errno_by_name(n: &str) -> Option<i32> {
-    ERRNOS.iter().find(|x| x.1.eq_ignore_ascii_case(n)).map(|x| x.0)
+    ERRNOS
+        .iter()
+        .find(|x| x.1.eq_ignore_ascii_case(n))
+        .map(|x| x.0)
 }
 
 pub fn transient(e: i32) -> bool {
@@ -383,7 +386,10 @@ pub fn signal_name(s: i32) -> String {
 }
 
 pub fn crash_signal(s: i32) -> bool {
-    matches!(s, SIGSEGV | SIGABRT | SIGBUS | SIGFPE | SIGILL | SIGTRAP | SIGSYS)
+    matches!(
+        s,
+        SIGSEGV | SIGABRT | SIGBUS | SIGFPE | SIGILL | SIGTRAP | SIGSYS
+    )
 }
 
 #[allow(non_upper_case_globals)]
@@ -393,19 +399,29 @@ pub fn fd_arg(nr: i64) -> bool {
     }
     matches!(
         family_of(nr),
-        Some(Family::Read | Family::Write | Family::Close | Family::Sync | Family::Dir | Family::Copy)
-    ) || matches!(nr, SYS_fstat | SYS_ftruncate | SYS_fallocate | SYS_fchmod | SYS_fchown | SYS_fchdir)
+        Some(
+            Family::Read
+                | Family::Write
+                | Family::Close
+                | Family::Sync
+                | Family::Dir
+                | Family::Copy
+        )
+    ) || matches!(
+        nr,
+        SYS_fstat | SYS_ftruncate | SYS_fallocate | SYS_fchmod | SYS_fchown | SYS_fchdir
+    )
 }
 
 #[allow(non_upper_case_globals)]
 pub fn path_arg(nr: i64) -> Option<usize> {
     match nr {
-        SYS_open | SYS_creat | SYS_stat | SYS_lstat | SYS_unlink | SYS_rmdir | SYS_mkdir | SYS_rename
-        | SYS_access | SYS_chdir | SYS_truncate | SYS_link | SYS_symlink | SYS_chmod | SYS_chown
-        | SYS_lchown | SYS_execve | SYS_utime | SYS_utimes => Some(0),
-        SYS_openat | SYS_openat2 | SYS_newfstatat | SYS_statx | SYS_unlinkat | SYS_mkdirat | SYS_renameat
-        | SYS_renameat2 | SYS_faccessat | SYS_faccessat2 | SYS_fchmodat | SYS_fchownat | SYS_utimensat
-        | SYS_linkat | SYS_execveat | SYS_futimesat => Some(1),
+        SYS_open | SYS_creat | SYS_stat | SYS_lstat | SYS_unlink | SYS_rmdir | SYS_mkdir
+        | SYS_rename | SYS_access | SYS_chdir | SYS_truncate | SYS_link | SYS_symlink
+        | SYS_chmod | SYS_chown | SYS_lchown | SYS_execve | SYS_utime | SYS_utimes => Some(0),
+        SYS_openat | SYS_openat2 | SYS_newfstatat | SYS_statx | SYS_unlinkat | SYS_mkdirat
+        | SYS_renameat | SYS_renameat2 | SYS_faccessat | SYS_faccessat2 | SYS_fchmodat
+        | SYS_fchownat | SYS_utimensat | SYS_linkat | SYS_execveat | SYS_futimesat => Some(1),
         SYS_symlinkat => Some(0),
         _ => None,
     }

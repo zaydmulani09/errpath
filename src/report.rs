@@ -50,6 +50,8 @@ pub struct Report {
     pub include_loader: bool,
     #[serde(default)]
     pub check: Option<String>,
+    #[serde(default)]
+    pub ignore_stdout: bool,
     pub baseline: BaselineInfo,
     pub counts: BTreeMap<String, usize>,
     pub runs: Vec<RunRecord>,
@@ -107,7 +109,14 @@ fn call_text(x: &RunRecord) -> String {
         Some(t) => {
             let short = t.rsplit('/').next().unwrap_or(t);
             let short = if short.is_empty() { t.as_str() } else { short };
-            cut(&format!("{}({})", x.syscall, cut(short, 20 - x.syscall.len().min(12))), 22)
+            cut(
+                &format!(
+                    "{}({})",
+                    x.syscall,
+                    cut(short, 20 - x.syscall.len().min(12))
+                ),
+                22,
+            )
         }
         None => cut(&x.syscall, 22),
     }
@@ -154,13 +163,20 @@ pub fn print_table(r: &Report, all: bool) {
         }
         for (ids, x) in groups {
             let site = cut(&x.site.call_site, 44);
-            let via = if x.site.via == x.syscall { "-".to_string() } else { cut(&x.site.via, 12) };
+            let via = if x.site.via == x.syscall {
+                "-".to_string()
+            } else {
+                cut(&x.site.via, 12)
+            };
             let idtext = if ids.len() == 1 {
                 ids[0].to_string()
             } else if ids.last().unwrap() - ids[0] + 1 == ids.len() {
                 format!("{}-{}", ids[0], ids.last().unwrap())
             } else {
-                ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",")
+                ids.iter()
+                    .map(|i| i.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",")
             };
             println!(
                 "{:>5}  {} {:<22} {:<7} {:<12} {}  {}",
@@ -174,7 +190,17 @@ pub fn print_table(r: &Report, all: bool) {
             );
         }
     }
-    let order = ["crash", "hang", "silent", "warned", "lost-input", "error", "ok", "not-reached", "failed"];
+    let order = [
+        "crash",
+        "hang",
+        "silent",
+        "warned",
+        "lost-input",
+        "error",
+        "ok",
+        "not-reached",
+        "failed",
+    ];
     let mut parts = Vec::new();
     for o in order {
         if let Some(n) = r.counts.get(o) {
@@ -211,7 +237,11 @@ pub fn markdown(r: &Report) -> String {
     for (k, v) in &r.counts {
         parts.push(format!("{} {}", v, k));
     }
-    s.push_str(&format!("Runs: {} ({})\n\n", r.runs.len(), parts.join(", ")));
+    s.push_str(&format!(
+        "Runs: {} ({})\n\n",
+        r.runs.len(),
+        parts.join(", ")
+    ));
     s.push_str("| ID | Outcome | Syscall | Errno | Via | Call site | What happened | Replay |\n");
     s.push_str("|---:|---|---|---|---|---|---|---|\n");
     for x in r.runs.iter().filter(|x| x.finding) {
@@ -234,7 +264,10 @@ pub fn markdown(r: &Report) -> String {
             x.id,
             x.outcome,
             x.syscall,
-            x.target.as_ref().map(|t| format!(" on {}", t)).unwrap_or_default(),
+            x.target
+                .as_ref()
+                .map(|t| format!(" on {}", t))
+                .unwrap_or_default(),
             x.errno,
             x.occurrence,
             x.of,
@@ -264,7 +297,10 @@ pub fn markdown(r: &Report) -> String {
 
 pub fn save(r: &Report, dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    std::fs::write(dir.join("report.json"), serde_json::to_string_pretty(r).unwrap())?;
+    std::fs::write(
+        dir.join("report.json"),
+        serde_json::to_string_pretty(r).unwrap(),
+    )?;
     std::fs::write(dir.join("report.md"), markdown(r))?;
     Ok(())
 }

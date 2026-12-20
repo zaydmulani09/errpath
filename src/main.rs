@@ -36,6 +36,7 @@ options:
       --check CMD     shell command run in the working copy after a run that exits 0 with
                       different bytes; if its output matches the clean run, the
                       difference is treated as harmless
+      --ignore-stdout don't compare stdout with the clean run (for chatty tools)
   -o, --out DIR       where report.json and report.md are written (default: .errpath)
       --all           list every run, not only crashes, hangs and silent data loss
       --json          print the JSON report on stdout instead of the table
@@ -58,7 +59,10 @@ fn take(args: &[String], i: &mut usize, name: &str) -> String {
 }
 
 fn parse_list(s: &str) -> Vec<String> {
-    s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
+    s.split(',')
+        .map(|x| x.trim().to_string())
+        .filter(|x| !x.is_empty())
+        .collect()
 }
 
 fn main() {
@@ -84,7 +88,9 @@ fn run_cmd(args: &[String]) {
         cmd: Vec::new(),
         workdir: cwd.clone(),
         stdin: None,
-        jobs: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1),
+        jobs: std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1),
         timeout: None,
         nth: vec![Nth::Num(1)],
         persist: Persist::Natural,
@@ -98,6 +104,7 @@ fn run_cmd(args: &[String]) {
         quiet: false,
         out: PathBuf::from(".errpath"),
         check: None,
+        ignore_stdout: false,
     };
     let mut all = false;
     let mut json = false;
@@ -111,12 +118,19 @@ fn run_cmd(args: &[String]) {
             }
             "-C" | "--workdir" => {
                 let d = PathBuf::from(take(args, &mut i, a));
-                cfg.workdir = std::fs::canonicalize(&d).unwrap_or_else(|e| die(&format!("{}: {}", d.display(), e)));
+                cfg.workdir = std::fs::canonicalize(&d)
+                    .unwrap_or_else(|e| die(&format!("{}: {}", d.display(), e)));
             }
             "--stdin" => cfg.stdin = Some(PathBuf::from(take(args, &mut i, a))),
-            "-j" | "--jobs" => cfg.jobs = take(args, &mut i, a).parse().unwrap_or_else(|_| die("bad --jobs")),
+            "-j" | "--jobs" => {
+                cfg.jobs = take(args, &mut i, a)
+                    .parse()
+                    .unwrap_or_else(|_| die("bad --jobs"))
+            }
             "--timeout" => {
-                let s: f64 = take(args, &mut i, a).parse().unwrap_or_else(|_| die("bad --timeout"));
+                let s: f64 = take(args, &mut i, a)
+                    .parse()
+                    .unwrap_or_else(|_| die("bad --timeout"));
                 cfg.timeout = Some(Duration::from_secs_f64(s));
             }
             "--nth" => {
@@ -153,13 +167,27 @@ fn run_cmd(args: &[String]) {
             }
             "--errno" => {
                 for x in parse_list(&take(args, &mut i, a)) {
-                    cfg.errnos.push(sys::errno_by_name(&x).unwrap_or_else(|| die(&format!("unknown errno: {}", x))));
+                    cfg.errnos.push(
+                        sys::errno_by_name(&x)
+                            .unwrap_or_else(|| die(&format!("unknown errno: {}", x))),
+                    );
                 }
             }
-            "--depth" => cfg.depth = take(args, &mut i, a).parse().unwrap_or_else(|_| die("bad --depth")),
+            "--depth" => {
+                cfg.depth = take(args, &mut i, a)
+                    .parse()
+                    .unwrap_or_else(|_| die("bad --depth"))
+            }
             "--include-loader" => cfg.include_loader = true,
             "--check" => cfg.check = Some(take(args, &mut i, a)),
-            "--max-runs" => cfg.max_runs = Some(take(args, &mut i, a).parse().unwrap_or_else(|_| die("bad --max-runs"))),
+            "--ignore-stdout" => cfg.ignore_stdout = true,
+            "--max-runs" => {
+                cfg.max_runs = Some(
+                    take(args, &mut i, a)
+                        .parse()
+                        .unwrap_or_else(|_| die("bad --max-runs")),
+                )
+            }
             "--debuginfod" => cfg.debuginfod = true,
             "-o" | "--out" => cfg.out = PathBuf::from(take(args, &mut i, a)),
             "--all" => all = true,
@@ -273,23 +301,37 @@ fn replay_cmd(args: &[String]) {
         quiet: true,
         out: PathBuf::from(".errpath"),
         check: r.check.clone(),
+        ignore_stdout: r.ignore_stdout,
     };
     if !Path::new(&cfg.workdir).is_dir() {
-        die(&format!("working directory {} is gone", cfg.workdir.display()));
+        die(&format!(
+            "working directory {} is gone",
+            cfg.workdir.display()
+        ));
     }
     let runner = explore::Runner::new(&cfg).unwrap_or_else(|e| die(&e));
-    let later = if run.persistent { " and every later one" } else { "" };
-    let on = run.target.as_ref().map(|t| format!(" on {}", t)).unwrap_or_default();
+    let later = if run.persistent {
+        " and every later one"
+    } else {
+        ""
+    };
+    let on = run
+        .target
+        .as_ref()
+        .map(|t| format!(" on {}", t))
+        .unwrap_or_default();
     println!(
         "replay {}: {}{} fails with {} at {}",
         id, run.syscall, on, run.errno, run.site.call_site
     );
     println!("  occurrence {} of {}{}", run.occurrence, run.of, later);
     println!("  command: {}", r.command.join(" "));
-    let base = explore::baseline(&runner, &[run.family], cfg.check.as_deref()).unwrap_or_else(|e| {
-        runner.cleanup();
-        die(&e)
-    });
+    let mut base =
+        explore::baseline(&runner, &[run.family], cfg.check.as_deref()).unwrap_or_else(|e| {
+            runner.cleanup();
+            die(&e)
+        });
+    base.ignore_stdout = cfg.ignore_stdout;
     let timeout = Duration::from_millis(r.timeout_ms);
     let cap = runner
         .run(tracer::Mode::Inject(run.injection.clone()), timeout, false)
@@ -321,11 +363,8 @@ fn replay_cmd(args: &[String]) {
     if rm {
         runner.cleanup();
     } else {
-        let keep = std::env::temp_dir().join(format!(
-            "errpath-replay-{}-{}",
-            id,
-            std::process::id()
-        ));
+        let keep =
+            std::env::temp_dir().join(format!("errpath-replay-{}-{}", id, std::process::id()));
         let _ = std::fs::remove_dir_all(&keep);
         if std::fs::rename(&cap.root, &keep).is_ok() {
             println!("working copy after the run: {}", keep.display());

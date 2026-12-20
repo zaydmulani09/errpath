@@ -32,3 +32,23 @@ pub fn trace_filter(nrs: &[i64]) -> Vec<sock_filter> {
     p.push(ins(RET_K, 0, 0, RET_TRACE));
     p
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jumps_land_on_trace_and_allow() {
+        let p = trace_filter(&[1, 0, 1, 257]);
+        assert_eq!(p.len(), 4 + 3 + 2);
+        let allow = p.len() - 2;
+        let trace = p.len() - 1;
+        assert_eq!(p[allow].k, RET_ALLOW);
+        assert_eq!(p[trace].k, RET_TRACE);
+        assert_eq!(1 + 1 + p[1].jf as usize, allow);
+        assert_eq!(3 + 1 + p[3].jt as usize, allow);
+        for i in 4..allow {
+            assert_eq!(i + 1 + p[i].jt as usize, trace);
+        }
+    }
+}

@@ -84,7 +84,9 @@ pub fn tree_size(root: &Path, skip: &[&str], cap: u64) -> u64 {
             if top && skip.iter().any(|s| e.file_name() == *s) {
                 continue;
             }
-            let Ok(m) = fs::symlink_metadata(e.path()) else { continue };
+            let Ok(m) = fs::symlink_metadata(e.path()) else {
+                continue;
+            };
             if m.is_dir() {
                 walk(&e.path(), skip, false, total, cap);
             } else {
@@ -128,21 +130,51 @@ fn walk_snap(root: &Path, p: &Path, t: &mut Tree) {
             .unwrap_or(&path)
             .to_string_lossy()
             .to_string();
-        let Ok(m) = fs::symlink_metadata(&path) else { continue };
+        let Ok(m) = fs::symlink_metadata(&path) else {
+            continue;
+        };
         let ft = m.file_type();
         if ft.is_symlink() {
             let target = fs::read_link(&path)
                 .map(|x| x.to_string_lossy().to_string())
                 .unwrap_or_default();
-            t.insert(rel, Entry { kind: Kind::Link(target), size: 0, hash: 0 });
+            t.insert(
+                rel,
+                Entry {
+                    kind: Kind::Link(target),
+                    size: 0,
+                    hash: 0,
+                },
+            );
         } else if ft.is_dir() {
-            t.insert(rel, Entry { kind: Kind::Dir, size: 0, hash: 0 });
+            t.insert(
+                rel,
+                Entry {
+                    kind: Kind::Dir,
+                    size: 0,
+                    hash: 0,
+                },
+            );
             walk_snap(root, &path, t);
         } else if ft.is_file() {
             let (size, hash) = hash_file(&path);
-            t.insert(rel, Entry { kind: Kind::File, size, hash });
+            t.insert(
+                rel,
+                Entry {
+                    kind: Kind::File,
+                    size,
+                    hash,
+                },
+            );
         } else {
-            t.insert(rel, Entry { kind: Kind::Other, size: 0, hash: 0 });
+            t.insert(
+                rel,
+                Entry {
+                    kind: Kind::Other,
+                    size: 0,
+                    hash: 0,
+                },
+            );
         }
     }
 }
@@ -161,7 +193,13 @@ pub fn keep_contents(root: &Path, t: &Tree, limit: u64) -> HashMap<String, Arc<V
     out
 }
 
-pub fn describe_change(name: &str, old: Option<&[u8]>, old_size: u64, new: Option<&[u8]>, new_size: u64) -> String {
+pub fn describe_change(
+    name: &str,
+    old: Option<&[u8]>,
+    old_size: u64,
+    new: Option<&[u8]>,
+    new_size: u64,
+) -> String {
     if let (Some(o), Some(n)) = (old, new) {
         if n.len() < o.len() && o.starts_with(n) {
             return format!("{}: truncated {} -> {} bytes", name, o.len(), n.len());
@@ -171,9 +209,15 @@ pub fn describe_change(name: &str, old: Option<&[u8]>, old_size: u64, new: Optio
         }
     }
     if new_size < old_size {
-        format!("{}: shorter and different {} -> {} bytes", name, old_size, new_size)
+        format!(
+            "{}: shorter and different {} -> {} bytes",
+            name, old_size, new_size
+        )
     } else {
-        format!("{}: content differs ({} -> {} bytes)", name, old_size, new_size)
+        format!(
+            "{}: content differs ({} -> {} bytes)",
+            name, old_size, new_size
+        )
     }
 }
 
@@ -247,4 +291,61 @@ pub fn tree_noise(a: &Tree, b: &Tree) -> HashSet<String> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn describes_truncation_and_growth() {
+        assert_eq!(
+            describe_change("f", Some(b"hello world"), 11, Some(b"hello"), 5),
+            "f: truncated 11 -> 5 bytes"
+        );
+        assert_eq!(
+            describe_change("f", Some(b"ab"), 2, Some(b"abcd"), 4),
+            "f: extra data 2 -> 4 bytes"
+        );
+        assert_eq!(
+            describe_change("f", Some(b"abcd"), 4, Some(b"abce"), 4),
+            "f: content differs (4 -> 4 bytes)"
+        );
+    }
+
+    #[test]
+    fn copies_and_diffs_trees() {
+        let base = std::env::temp_dir().join(format!("errpath-unit-{}", std::process::id()));
+        let src = base.join("src");
+        fs::create_dir_all(src.join("d")).unwrap();
+        fs::write(src.join("a.txt"), "one\ntwo\n").unwrap();
+        fs::write(src.join("d/b.txt"), "x").unwrap();
+        fs::create_dir_all(src.join(".errpath")).unwrap();
+        let dst = base.join("dst");
+        copy_tree(&src, &dst, &[".errpath"]).unwrap();
+        assert!(!dst.join(".errpath").exists());
+        let t1 = snapshot(&dst);
+        let data = keep_contents(&dst, &t1, 1 << 20);
+        fs::write(dst.join("a.txt"), "one\n").unwrap();
+        fs::remove_file(dst.join("d/b.txt")).unwrap();
+        fs::write(dst.join("new.txt"), "n").unwrap();
+        let t2 = snapshot(&dst);
+        let d = diff_trees(&t1, &data, &t2, &dst, &HashSet::new());
+        assert!(
+            d.contains(&"a.txt: truncated 8 -> 4 bytes".to_string()),
+            "{:?}",
+            d
+        );
+        assert!(
+            d.contains(&"d/b.txt: missing (was 1 bytes)".to_string()),
+            "{:?}",
+            d
+        );
+        assert!(
+            d.contains(&"new.txt: unexpected new file (1 bytes)".to_string()),
+            "{:?}",
+            d
+        );
+        fs::remove_dir_all(&base).unwrap();
+    }
 }

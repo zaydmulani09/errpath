@@ -35,7 +35,10 @@ fn load_elf(path: &str) -> Option<Arc<ElfInfo>> {
         return v.clone();
     }
     let v = parse_elf(path).map(Arc::new);
-    elf_cache().lock().unwrap().insert(path.to_string(), v.clone());
+    elf_cache()
+        .lock()
+        .unwrap()
+        .insert(path.to_string(), v.clone());
     v
 }
 
@@ -248,12 +251,20 @@ impl Space {
             let ls = &by_path[p];
             let start = ls.iter().map(|l| l.start).min().unwrap();
             let end = ls.iter().map(|l| l.end).max().unwrap();
-            let exec: Vec<Range<u64>> = ls.iter().filter(|l| l.exec).map(|l| l.start..l.end).collect();
+            let exec: Vec<Range<u64>> = ls
+                .iter()
+                .filter(|l| l.exec)
+                .map(|l| l.start..l.end)
+                .collect();
             if exec.is_empty() {
                 continue;
             }
             self.known.insert(p.to_string());
-            let elf = if p.starts_with('/') { load_elf(p) } else { None };
+            let elf = if p.starts_with('/') {
+                load_elf(p)
+            } else {
+                None
+            };
             let mut bias = start;
             if let Some(info) = &elf {
                 'outer: for l in ls.iter() {
@@ -290,7 +301,10 @@ impl Space {
     }
 
     fn lookup(&self, addr: u64) -> Option<&Mapped> {
-        let i = self.mods.partition_point(|m| m.start <= addr).checked_sub(1)?;
+        let i = self
+            .mods
+            .partition_point(|m| m.start <= addr)
+            .checked_sub(1)?;
         let m = &self.mods[i];
         if addr < m.end {
             Some(m)
@@ -322,7 +336,10 @@ impl Space {
         while frames.len() > 1 && frames.last().map(|f| f.module == "?").unwrap_or(false) {
             frames.pop();
         }
-        if !frames.iter().any(|f| !is_runtime(&f.module) && f.module != "?") {
+        if !frames
+            .iter()
+            .any(|f| !is_runtime(&f.module) && f.module != "?")
+        {
             for a in self.scan(&mut mem, rsp) {
                 frames.push(self.frame(a, true));
             }
@@ -354,7 +371,9 @@ impl Space {
     fn walk(&mut self, mem: &mut Mem, rip: u64, rsp: u64, rbp: u64) -> Vec<u64> {
         let regs = UnwindRegsX86_64::new(rip, rsp, rbp);
         let mut read = |a: u64| mem.u64(a).ok_or(());
-        let mut it = self.unwinder.iter_frames(rip, regs, &mut self.cache, &mut read);
+        let mut it = self
+            .unwinder
+            .iter_frames(rip, regs, &mut self.cache, &mut read);
         let mut out = Vec::new();
         while let Ok(Some(fa)) = it.next() {
             out.push(fa.address());

@@ -45,6 +45,7 @@ pub struct Config {
     pub quiet: bool,
     pub out: PathBuf,
     pub check: Option<String>,
+    pub ignore_stdout: bool,
 }
 
 pub const SKIP: &[&str] = &[".errpath"];
@@ -109,7 +110,9 @@ impl Runner {
         let argv = cfg
             .cmd
             .iter()
-            .map(|a| CString::new(a.as_bytes()).map_err(|_| "argument contains a NUL byte".to_string()))
+            .map(|a| {
+                CString::new(a.as_bytes()).map_err(|_| "argument contains a NUL byte".to_string())
+            })
             .collect::<Result<Vec<_>, _>>()?;
         let envp = std::env::vars_os()
             .filter_map(|(k, v)| {
@@ -134,12 +137,33 @@ impl Runner {
         })
     }
 
-    pub fn run(&self, mode: Mode, timeout: Duration, snapshot_before: bool) -> Result<Capture, String> {
+    pub fn run(
+        &self,
+        mode: Mode,
+        timeout: Duration,
+        snapshot_before: bool,
+    ) -> Result<Capture, String> {
         let n = self.counter.fetch_add(1, Ordering::SeqCst);
         let dir = self.tmp.join(format!("r{:05}", n));
         let root = dir.join("w");
-        workdir::copy_tree(&self.workdir, &root, SKIP).map_err(|e| format!("copying {}: {}", self.workdir.display(), e))?;
-        let before = if snapshot_before { Some(workdir::snapshot(&root)) } else { None };
+        workdir::copy_tree(&self.workdir, &root, SKIP)
+            .map_err(|e| format!("copying {}: {}", self.workdir.display(), e))?;
+        let before = if snapshot_before {
+            Some(workdir::snapshot(&root))
+        } else {
+            None
+        };
+        let tmpdir = dir.join("tmp");
+        std::fs::create_dir_all(&tmpdir).map_err(|e| e.to_string())?;
+        let mut envp: Vec<CString> = self
+            .envp
+            .iter()
+            .filter(|e| !e.as_bytes().starts_with(b"TMPDIR="))
+            .cloned()
+            .collect();
+        let mut t = b"TMPDIR=".to_vec();
+        t.extend_from_slice(tmpdir.as_os_str().as_bytes());
+        envp.push(CString::new(t).unwrap());
         let stdin = match &self.stdin {
             Some(p) if p.is_absolute() => p.clone(),
             Some(p) => root.join(p),
@@ -148,7 +172,7 @@ impl Runner {
         let spec = Spec {
             path: self.program.clone(),
             argv: self.argv.clone(),
-            envp: self.envp.clone(),
+            envp,
             cwd: cstr(&root),
             stdin: cstr(&stdin),
             stdout: cstr(&dir.join("stdout")),
@@ -202,6 +226,7 @@ pub struct Baseline {
     pub sites: HashMap<u64, Site>,
     pub calls: u64,
     pub check: Option<(i32, Vec<u8>)>,
+    pub ignore_stdout: bool,
 }
 
 pub fn run_check(cmd: &str, dir: &Path) -> Option<(i32, Vec<u8>)> {
@@ -242,14 +267,25 @@ pub fn exit_text(e: &Exit) -> String {
     }
 }
 
-pub fn baseline(runner: &Runner, families: &[Family], check: Option<&str>) -> Result<Baseline, String> {
+pub fn baseline(
+    runner: &Runner,
+    families: &[Family],
+    check: Option<&str>,
+) -> Result<Baseline, String> {
     let limit = Duration::from_secs(300);
     let a = runner.run(Mode::Record(families.to_vec()), limit, true)?;
-    let ea = a.result.exit.clone().unwrap_or(Exit::Failed("no status".into()));
+    let ea = a
+        .result
+        .exit
+        .clone()
+        .unwrap_or(Exit::Failed("no status".into()));
     match &ea {
         Exit::Failed(m) => {
             runner.cleanup_run(&a);
-            return Err(format!("the program could not be started under tracing: {}", m));
+            return Err(format!(
+                "the program could not be started under tracing: {}",
+                m
+            ));
         }
         Exit::Timeout => {
             runner.cleanup_run(&a);
@@ -285,6 +321,7 @@ pub fn baseline(runner: &Runner, families: &[Family], check: Option<&str>) -> Re
         sites,
         calls: a.result.calls,
         check: check_a,
+        ignore_stdout: false,
     })
 }
 
@@ -306,7 +343,13 @@ fn last_line(b: &[u8]) -> String {
         .to_string()
 }
 
-pub fn classify(base: &Baseline, inj: &Injection, cap: &Capture, timeout: Duration, check: Option<&str>) -> Verdict {
+pub fn classify(
+    base: &Baseline,
+    inj: &Injection,
+    cap: &Capture,
+    timeout: Duration,
+    check: Option<&str>,
+) -> Verdict {
     let r = &cap.result;
     let exit = r.exit.clone().unwrap_or(Exit::Failed("no status".into()));
     let exit_s = exit_text(&exit);
@@ -329,7 +372,11 @@ pub fn classify(base: &Baseline, inj: &Injection, cap: &Capture, timeout: Durati
         );
     }
     if r.injected == 0 && !matches!(exit, Exit::Timeout) {
-        return mk("not-reached", "the call site was not reached in this run".into(), vec![]);
+        return mk(
+            "not-reached",
+            "the call site was not reached in this run".into(),
+            vec![],
+        );
     }
     if exit == Exit::Timeout {
         return mk(
@@ -339,25 +386,38 @@ pub fn classify(base: &Baseline, inj: &Injection, cap: &Capture, timeout: Durati
         );
     }
     if let Some((sig, name)) = r.crashes.first() {
-        let who = if name.is_empty() { String::new() } else { format!(" in {}", name) };
+        let who = if name.is_empty() {
+            String::new()
+        } else {
+            format!(" in {}", name)
+        };
         let msg = last_line(&cap.stderr);
         let said = if msg.is_empty() || cap.stderr == base.stderr {
             String::new()
         } else {
             format!(" (stderr: {})", msg)
         };
-        return mk("crash", format!("{}{}{}", sys::signal_name(*sig), who, said), vec![]);
+        return mk(
+            "crash",
+            format!("{}{}{}", sys::signal_name(*sig), who, said),
+            vec![],
+        );
     }
     if let Exit::Signal(s) = exit {
         if sys::crash_signal(s) {
             return mk("crash", sys::signal_name(s), vec![]);
         }
-        return mk("error", format!("killed by {}", sys::signal_name(s)), vec![]);
+        return mk(
+            "error",
+            format!("killed by {}", sys::signal_name(s)),
+            vec![],
+        );
     }
     let code = if let Exit::Code(c) = exit { c } else { 0 };
     let base_code = if let Exit::Code(c) = base.exit { c } else { 0 };
-    let mut changes = workdir::diff_trees(&base.tree, &base.data, &cap.tree, &cap.root, &base.noise);
-    if !base.stdout_noisy && cap.stdout != base.stdout {
+    let mut changes =
+        workdir::diff_trees(&base.tree, &base.data, &cap.tree, &cap.root, &base.noise);
+    if !base.stdout_noisy && !base.ignore_stdout && cap.stdout != base.stdout {
         changes.insert(
             0,
             workdir::describe_change(
@@ -382,7 +442,10 @@ pub fn classify(base: &Baseline, inj: &Injection, cap: &Capture, timeout: Durati
                 if run_check(cmd, &cap.root).as_ref() == Some(bc) {
                     return mk(
                         "ok",
-                        format!("exit {}, bytes differ ({}) but the check command agrees", code, changes[0]),
+                        format!(
+                            "exit {}, bytes differ ({}) but the check command agrees",
+                            code, changes[0]
+                        ),
                         changes,
                     );
                 }
@@ -404,7 +467,11 @@ pub fn classify(base: &Baseline, inj: &Injection, cap: &Capture, timeout: Durati
                 None => syscall.clone(),
             };
             if r.injected_size.unwrap_or(0) == 0 {
-                return mk("ok", format!("exit 0, {} failed on an empty or non-regular file", call), changes);
+                return mk(
+                    "ok",
+                    format!("exit 0, {} failed on an empty or non-regular file", call),
+                    changes,
+                );
             }
             return mk(
                 if warned { "warned" } else { "silent" },
@@ -435,7 +502,16 @@ pub fn classify(base: &Baseline, inj: &Injection, cap: &Capture, timeout: Durati
     if !lost.is_empty() {
         return mk(
             "lost-input",
-            format!("exit {}, {}{}", code, lost[0], if msg.is_empty() { String::new() } else { format!(" ({})", msg) }),
+            format!(
+                "exit {}, {}{}",
+                code,
+                lost[0],
+                if msg.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", msg)
+                }
+            ),
             lost,
         );
     }
@@ -610,7 +686,8 @@ fn progress(cfg: &Config, msg: &str) {
 fn explore_with(cfg: &Config, runner: &Runner) -> Result<Report, String> {
     let families = families_for(cfg);
     progress(cfg, "recording clean runs...");
-    let base = baseline(runner, &families, cfg.check.as_deref())?;
+    let mut base = baseline(runner, &families, cfg.check.as_deref())?;
+    base.ignore_stdout = cfg.ignore_stdout;
     let timeout = cfg.timeout.unwrap_or_else(|| default_timeout(&base));
     let plans = plan(cfg, &base.sites);
     let total = plans.len();
@@ -673,7 +750,9 @@ fn explore_with(cfg: &Config, runner: &Runner) -> Result<Report, String> {
     let prog = runner.program.to_string_lossy().to_string();
     let mut runs = Vec::new();
     for (i, p) in plans.iter().enumerate() {
-        let Some(d) = results[i].lock().unwrap().take() else { continue };
+        let Some(d) = results[i].lock().unwrap().take() else {
+            continue;
+        };
         let site = &base.sites[&p.site];
         let nr = d.nr.unwrap_or(site.nrs[0]);
         let syscall = sys::syscall_name(nr);
@@ -685,7 +764,10 @@ fn explore_with(cfg: &Config, runner: &Runner) -> Result<Report, String> {
                 detail = format!("{} {}", detail, crash_where(&mut sym, cf, &prog));
             }
         }
-        let finding = matches!(d.verdict.outcome, "crash" | "hang" | "silent" | "warned" | "lost-input");
+        let finding = matches!(
+            d.verdict.outcome,
+            "crash" | "hang" | "silent" | "warned" | "lost-input"
+        );
         runs.push(RunRecord {
             id: 0,
             outcome: d.verdict.outcome.to_string(),
@@ -708,8 +790,20 @@ fn explore_with(cfg: &Config, runner: &Runner) -> Result<Report, String> {
         });
     }
     runs.sort_by(|a, b| {
-        (rank(&a.outcome), a.site.call_site.clone(), a.syscall.clone(), a.errno.clone(), a.occurrence)
-            .cmp(&(rank(&b.outcome), b.site.call_site.clone(), b.syscall.clone(), b.errno.clone(), b.occurrence))
+        (
+            rank(&a.outcome),
+            a.site.call_site.clone(),
+            a.syscall.clone(),
+            a.errno.clone(),
+            a.occurrence,
+        )
+            .cmp(&(
+                rank(&b.outcome),
+                b.site.call_site.clone(),
+                b.syscall.clone(),
+                b.errno.clone(),
+                b.occurrence,
+            ))
     });
     let default_out = Path::new(".errpath");
     for (i, r) in runs.iter_mut().enumerate() {
@@ -717,7 +811,11 @@ fn explore_with(cfg: &Config, runner: &Runner) -> Result<Report, String> {
         r.replay = if cfg.out == default_out {
             format!("errpath replay {}", r.id)
         } else {
-            format!("errpath replay {} --report {}", r.id, cfg.out.join("report.json").display())
+            format!(
+                "errpath replay {} --report {}",
+                r.id,
+                cfg.out.join("report.json").display()
+            )
         };
     }
     let mut counts = BTreeMap::new();
@@ -739,6 +837,7 @@ fn explore_with(cfg: &Config, runner: &Runner) -> Result<Report, String> {
         depth: cfg.depth,
         include_loader: cfg.include_loader,
         check: cfg.check.clone(),
+        ignore_stdout: cfg.ignore_stdout,
         baseline: BaselineInfo {
             exit: exit_text(&base.exit),
             duration_ms: base.duration.as_millis() as u64,

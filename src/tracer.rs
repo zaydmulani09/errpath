@@ -172,7 +172,12 @@ fn comm(pid: i32) -> String {
 }
 
 unsafe fn pt(req: libc::c_uint, pid: i32, addr: usize, data: usize) -> libc::c_long {
-    libc::ptrace(req, pid, addr as *mut libc::c_void, data as *mut libc::c_void)
+    libc::ptrace(
+        req,
+        pid,
+        addr as *mut libc::c_void,
+        data as *mut libc::c_void,
+    )
 }
 
 fn getregs(pid: i32) -> Option<libc::user_regs_struct> {
@@ -261,7 +266,9 @@ pub fn run(spec: &Spec) -> RunResult {
     let mut res = RunResult::default();
     let families = match &spec.mode {
         Mode::Record(f) => f.clone(),
-        Mode::Inject(i) if i.family == Family::Close => vec![Family::Close, Family::Write, Family::Sync],
+        Mode::Inject(i) if i.family == Family::Close => {
+            vec![Family::Close, Family::Write, Family::Sync]
+        }
         Mode::Inject(i) => vec![i.family],
     };
     let filter = trace_filter(&family_nrs(&families));
@@ -450,7 +457,15 @@ pub fn run(spec: &Spec) -> RunResult {
         }
         if event == libc::PTRACE_EVENT_SECCOMP {
             if started {
-                handle_syscall(spec, p, &mut tgids, &mut spaces, &mut pending, &mut dirty, &mut res);
+                handle_syscall(
+                    spec,
+                    p,
+                    &mut tgids,
+                    &mut spaces,
+                    &mut pending,
+                    &mut dirty,
+                    &mut res,
+                );
             } else {
                 cont(p, 0);
             }
@@ -618,5 +633,53 @@ fn handle_syscall(
                 cont(p, 0);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn f(m: &str, o: u64) -> Frame {
+        Frame {
+            module: m.into(),
+            offset: o,
+            scanned: false,
+        }
+    }
+
+    #[test]
+    fn keys_ignore_libc_frames_and_spot_loader_calls() {
+        let a = vec![
+            f("/usr/lib/libc.so.6", 10),
+            f("/bin/app", 100),
+            f("/usr/lib/libc.so.6", 5),
+        ];
+        let b = vec![
+            f("/usr/lib/libc.so.6", 99),
+            f("/bin/app", 100),
+            f("/usr/lib/libc.so.6", 5),
+        ];
+        let c = vec![f("/usr/lib/libc.so.6", 10), f("/bin/app", 200)];
+        assert_eq!(
+            site_key(Family::Write, &a, 6),
+            site_key(Family::Write, &b, 6)
+        );
+        assert_ne!(
+            site_key(Family::Write, &a, 6).0,
+            site_key(Family::Write, &c, 6).0
+        );
+        assert_ne!(
+            site_key(Family::Write, &a, 6).0,
+            site_key(Family::Read, &a, 6).0
+        );
+        let l = vec![f("/usr/lib/ld-linux-x86-64.so.2", 1), f("/bin/app", 7)];
+        assert!(site_key(Family::Mem, &l, 6).1);
+        let d = vec![
+            f("/usr/lib/ld-linux-x86-64.so.2", 1),
+            f("/usr/lib/libc.so.6", 3),
+            f("/bin/app", 7),
+        ];
+        assert!(!site_key(Family::Mem, &d, 6).1);
     }
 }

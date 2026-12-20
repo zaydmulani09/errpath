@@ -96,7 +96,11 @@ impl Symbolizer {
             }
             if let Ok(n) = s.name() {
                 if !n.is_empty() {
-                    syms.push((s.address(), s.size(), addr2line::demangle_auto(n.into(), None).to_string()));
+                    syms.push((
+                        s.address(),
+                        s.size(),
+                        addr2line::demangle_auto(n.into(), None).to_string(),
+                    ));
                 }
             }
         }
@@ -115,7 +119,12 @@ impl Symbolizer {
         Some(ModSyms { syms, dwarf })
     }
 
-    pub fn resolve(&mut self, module: &str, offset: u64, ret: bool) -> (Option<String>, Option<String>) {
+    pub fn resolve(
+        &mut self,
+        module: &str,
+        offset: u64,
+        ret: bool,
+    ) -> (Option<String>, Option<String>) {
         if !module.starts_with('/') {
             return (None, None);
         }
@@ -126,7 +135,11 @@ impl Symbolizer {
         let Some(m) = self.mods.get(module).and_then(|m| m.as_ref()) else {
             return (None, None);
         };
-        let probe = if ret { offset.saturating_sub(1) } else { offset };
+        let probe = if ret {
+            offset.saturating_sub(1)
+        } else {
+            offset
+        };
         let mut func = None;
         let mut loc = None;
         if let Some(d) = &m.dwarf {
@@ -241,4 +254,21 @@ pub fn public_name(n: &str) -> String {
         }
     }
     t.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::public_name;
+
+    #[test]
+    fn cleans_libc_internal_names() {
+        assert_eq!(
+            public_name("__GI___utimensat64_helper"),
+            "utimensat64_helper"
+        );
+        assert_eq!(public_name("__fprintf_chk"), "fprintf");
+        assert_eq!(public_name("_IO_new_fclose"), "fclose");
+        assert_eq!(public_name("__libc_start_call_main"), "exit");
+        assert_eq!(public_name("write"), "write");
+    }
 }
