@@ -143,7 +143,7 @@ fn unchecked_malloc_crashes() {
     assert_eq!(crash[0]["family"], "mem");
     let d = crash[0]["detail"].as_str().unwrap();
     assert!(d.starts_with("SIGSEGV"), "{}", d);
-    assert!(d.contains("memset"), "{}", d);
+    assert!(d.contains("malloc_null.c:22"), "{}", d);
     assert!(runs(&v, "error").iter().any(|r| r["family"] == "mem"));
 }
 
