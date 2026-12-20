@@ -135,14 +135,13 @@ pub fn print_table(r: &Report, all: bool) {
             .unwrap_or(9)
             .max(9);
         println!(
-            "{:>5}  {:<11} {:<22} {:<7} {:<12} {}  {}",
+            "{:>5}  {:<11} {:<22} {:<7} {:<12} {}  WHAT HAPPENED",
             "ID",
             "OUTCOME",
             "CALL",
             "ERRNO",
             "VIA",
-            pad("CALL SITE", 9, w_site),
-            "WHAT HAPPENED"
+            pad("CALL SITE", 9, w_site)
         );
         let mut groups: Vec<(Vec<usize>, &RunRecord)> = Vec::new();
         for x in rows {

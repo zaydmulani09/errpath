@@ -26,9 +26,9 @@ pub fn copy_tree(src: &Path, dst: &Path, skip: &[&str]) -> io::Result<()> {
     fs::create_dir_all(dst)?;
     let mut dirs = Vec::new();
     copy_into(src, dst, skip, &mut dirs, true)?;
-    for (d, mtime) in dirs.into_iter().rev() {
+    for (d, times) in dirs.into_iter().rev() {
         if let Ok(f) = fs::File::open(&d) {
-            let _ = f.set_modified(mtime);
+            let _ = f.set_times(times);
         }
     }
     Ok(())
@@ -38,7 +38,7 @@ fn copy_into(
     src: &Path,
     dst: &Path,
     skip: &[&str],
-    dirs: &mut Vec<(std::path::PathBuf, std::time::SystemTime)>,
+    dirs: &mut Vec<(std::path::PathBuf, fs::FileTimes)>,
     top: bool,
 ) -> io::Result<()> {
     let mut names: Vec<_> = fs::read_dir(src)?.filter_map(|e| e.ok()).collect();
@@ -59,19 +59,23 @@ fn copy_into(
             fs::create_dir(&to)?;
             fs::set_permissions(&to, meta.permissions())?;
             copy_into(&from, &to, skip, dirs, false)?;
-            if let Ok(m) = meta.modified() {
-                dirs.push((to, m));
-            }
+            dirs.push((to, times_of(&meta)));
         } else if ft.is_file() {
             fs::copy(&from, &to)?;
-            if let Ok(m) = meta.modified() {
-                if let Ok(f) = fs::File::options().write(true).open(&to) {
-                    let _ = f.set_modified(m);
-                }
+            if let Ok(f) = fs::File::options().write(true).open(&to) {
+                let _ = f.set_times(times_of(&meta));
             }
         }
     }
     Ok(())
+}
+
+fn times_of(meta: &fs::Metadata) -> fs::FileTimes {
+    let mut t = fs::FileTimes::new();
+    if let Ok(m) = meta.modified() {
+        t = t.set_modified(m);
+    }
+    t.set_accessed(std::time::UNIX_EPOCH + std::time::Duration::from_secs(4_070_908_800))
 }
 
 pub fn tree_size(root: &Path, skip: &[&str], cap: u64) -> u64 {

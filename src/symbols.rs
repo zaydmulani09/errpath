@@ -209,6 +209,11 @@ impl Symbolizer {
                 .unwrap_or_else(|| syscall.to_string()),
             _ => syscall.to_string(),
         };
+        let call_site = if via == "exit" {
+            format!("{} at exit", call_site)
+        } else {
+            call_site
+        };
         SiteView {
             call_site,
             via,
