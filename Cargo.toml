@@ -1,0 +1,18 @@
+[package]
+name = "errpath"
+version = "0.1.0"
+edition = "2021"
+description = "Fail every system call site of an unmodified program, one at a time, and report crashes, hangs and silent data loss"
+license = "MIT"
+
+[dependencies]
+addr2line = "0.27.1"
+framehop = { version = "0.17.3", default-features = false, features = ["std"] }
+libc = "0.2.192"
+object = "0.41.1"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+
+[profile.release]
+opt-level = 3
+debug = false
