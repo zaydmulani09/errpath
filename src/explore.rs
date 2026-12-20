@@ -273,6 +273,7 @@ pub fn baseline(
     check: Option<&str>,
 ) -> Result<Baseline, String> {
     let limit = Duration::from_secs(300);
+    let started = std::time::Instant::now();
     let a = runner.run(Mode::Record(families.to_vec()), limit, true)?;
     let ea = a
         .result
@@ -296,6 +297,10 @@ pub fn baseline(
     let data = workdir::keep_contents(&a.root, &a.tree, 256 << 20);
     let check_a = check.and_then(|c| run_check(c, &a.root));
     runner.cleanup_run(&a);
+    let gap = Duration::from_millis(1100);
+    if started.elapsed() < gap {
+        std::thread::sleep(gap - started.elapsed());
+    }
     let b = runner.run(Mode::Record(families.to_vec()), limit, false)?;
     let check_b = check.and_then(|c| run_check(c, &b.root));
     runner.cleanup_run(&b);
@@ -487,15 +492,23 @@ pub fn classify(
         return mk("ok", format!("exit {}, output identical", code), changes);
     }
     let mut lost = Vec::new();
+    let hashes: HashSet<u64> = cap
+        .tree
+        .values()
+        .filter(|e| e.kind == Kind::File)
+        .map(|e| e.hash)
+        .collect();
     for (p, e) in &base.initial {
-        if e.kind != Kind::File || base.noise.contains(p) {
+        if e.kind != Kind::File || e.size == 0 || base.noise.contains(p) || hashes.contains(&e.hash)
+        {
             continue;
         }
-        if base.tree.get(p) == Some(e) && cap.tree.get(p) != Some(e) {
-            lost.push(match cap.tree.get(p) {
-                None => format!("input {} deleted", p),
-                Some(_) => format!("input {} modified", p),
-            });
+        match cap.tree.get(p) {
+            None => lost.push(format!("input {} deleted", p)),
+            Some(n) if n.kind == Kind::File && n.size < e.size => {
+                lost.push(format!("input {} shrank {} -> {} bytes", p, e.size, n.size))
+            }
+            _ => {}
         }
     }
     let msg = last_line(&cap.stderr);
@@ -579,11 +592,15 @@ pub fn plan(cfg: &Config, sites: &HashMap<u64, Site>) -> Vec<Plan> {
         nths.sort();
         nths.dedup();
         for e in errnos {
-            let modes: Vec<bool> = match cfg.persist {
-                Persist::Natural => vec![!sys::transient(e)],
-                Persist::Once => vec![false],
-                Persist::Always => vec![true],
-                Persist::Both => vec![false, true],
+            let modes: Vec<bool> = if sys::transient(e) {
+                vec![false]
+            } else {
+                match cfg.persist {
+                    Persist::Natural => vec![!sys::transient(e)],
+                    Persist::Once => vec![false],
+                    Persist::Always => vec![true],
+                    Persist::Both => vec![false, true],
+                }
             };
             for &n in &nths {
                 for &p in &modes {

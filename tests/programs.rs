@@ -201,3 +201,22 @@ fn stdio_program_loses_data_at_fclose() {
         .iter()
         .any(|r| r["site"]["via"] == "fclose" && r["syscall"] == "write"));
 }
+
+#[test]
+fn deleting_input_before_writing_output_loses_it() {
+    let (v, _) = explore("move_first");
+    assert_eq!(findings(&v), set(&["lost-input"]));
+    let lost = runs(&v, "lost-input");
+    assert!(lost.iter().any(|r| r["syscall"] == "write"));
+    assert!(lost.iter().any(|r| r["syscall"] == "openat"));
+    for r in lost {
+        assert!(
+            r["detail"]
+                .as_str()
+                .unwrap()
+                .contains("input input.txt deleted"),
+            "{}",
+            r["detail"]
+        );
+    }
+}

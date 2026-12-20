@@ -208,6 +208,13 @@ pub fn print_table(r: &Report, all: bool) {
         }
     }
     println!();
+    if !r.baseline.nondeterministic.is_empty() {
+        println!(
+            "note: {} output(s) differ between two clean runs and are not compared: {}",
+            r.baseline.nondeterministic.len(),
+            cut(&r.baseline.nondeterministic.join(", "), 100)
+        );
+    }
     println!(
         "{} call sites, {} runs: {}",
         r.baseline.sites,
