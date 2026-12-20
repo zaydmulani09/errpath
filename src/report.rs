@@ -12,6 +12,8 @@ pub struct RunRecord {
     pub outcome: String,
     pub finding: bool,
     pub syscall: String,
+    #[serde(default)]
+    pub target: Option<String>,
     pub family: Family,
     pub errno: String,
     pub occurrence: u64,
@@ -46,6 +48,8 @@ pub struct Report {
     pub timeout_ms: u64,
     pub depth: usize,
     pub include_loader: bool,
+    #[serde(default)]
+    pub check: Option<String>,
     pub baseline: BaselineInfo,
     pub counts: BTreeMap<String, usize>,
     pub runs: Vec<RunRecord>,
@@ -56,11 +60,12 @@ pub fn rank(outcome: &str) -> u8 {
         "crash" => 0,
         "hang" => 1,
         "silent" => 2,
-        "lost-input" => 3,
-        "error" => 4,
-        "ok" => 5,
-        "not-reached" => 6,
-        _ => 7,
+        "warned" => 3,
+        "lost-input" => 4,
+        "error" => 5,
+        "ok" => 6,
+        "not-reached" => 7,
+        _ => 8,
     }
 }
 
@@ -72,6 +77,7 @@ fn color(outcome: &str, on: bool) -> String {
         "crash" => "1;31",
         "hang" => "1;35",
         "silent" | "lost-input" => "1;33",
+        "warned" => "33",
         "error" => "32",
         "ok" => "36",
         _ => "2",
@@ -96,6 +102,17 @@ fn pad(s: &str, visible: usize, width: usize) -> String {
     out
 }
 
+fn call_text(x: &RunRecord) -> String {
+    match &x.target {
+        Some(t) => {
+            let short = t.rsplit('/').next().unwrap_or(t);
+            let short = if short.is_empty() { t.as_str() } else { short };
+            cut(&format!("{}({})", x.syscall, cut(short, 20 - x.syscall.len().min(12))), 22)
+        }
+        None => cut(&x.syscall, 22),
+    }
+}
+
 pub fn print_table(r: &Report, all: bool) {
     let tty = std::io::stdout().is_terminal() || std::env::var_os("ERRPATH_COLOR").is_some();
     let rows: Vec<&RunRecord> = r.runs.iter().filter(|x| all || x.finding).collect();
@@ -109,23 +126,47 @@ pub fn print_table(r: &Report, all: bool) {
             .unwrap_or(9)
             .max(9);
         println!(
-            "{:>3}  {:<11} {:<10} {:<7} {:<12} {}  {}",
+            "{:>5}  {:<11} {:<22} {:<7} {:<12} {}  {}",
             "ID",
             "OUTCOME",
-            "SYSCALL",
+            "CALL",
             "ERRNO",
             "VIA",
             pad("CALL SITE", 9, w_site),
             "WHAT HAPPENED"
         );
+        let mut groups: Vec<(Vec<usize>, &RunRecord)> = Vec::new();
         for x in rows {
+            if let Some(last) = groups.last_mut() {
+                let y = last.1;
+                if y.outcome == x.outcome
+                    && y.syscall == x.syscall
+                    && y.errno == x.errno
+                    && y.site.call_site == x.site.call_site
+                    && y.site.via == x.site.via
+                    && y.detail == x.detail
+                {
+                    last.0.push(x.id);
+                    continue;
+                }
+            }
+            groups.push((vec![x.id], x));
+        }
+        for (ids, x) in groups {
             let site = cut(&x.site.call_site, 44);
             let via = if x.site.via == x.syscall { "-".to_string() } else { cut(&x.site.via, 12) };
+            let idtext = if ids.len() == 1 {
+                ids[0].to_string()
+            } else if ids.last().unwrap() - ids[0] + 1 == ids.len() {
+                format!("{}-{}", ids[0], ids.last().unwrap())
+            } else {
+                ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",")
+            };
             println!(
-                "{:>3}  {} {:<10} {:<7} {:<12} {}  {}",
-                x.id,
+                "{:>5}  {} {:<22} {:<7} {:<12} {}  {}",
+                idtext,
                 pad(&color(&x.outcome, tty), x.outcome.len(), 11),
-                cut(&x.syscall, 10),
+                call_text(x),
                 x.errno,
                 via,
                 pad(&site, site.chars().count(), w_site),
@@ -133,7 +174,7 @@ pub fn print_table(r: &Report, all: bool) {
             );
         }
     }
-    let order = ["crash", "hang", "silent", "lost-input", "error", "ok", "not-reached", "failed"];
+    let order = ["crash", "hang", "silent", "warned", "lost-input", "error", "ok", "not-reached", "failed"];
     let mut parts = Vec::new();
     for o in order {
         if let Some(n) = r.counts.get(o) {
@@ -153,6 +194,9 @@ pub fn markdown(r: &Report) -> String {
     let mut s = String::new();
     s.push_str("# errpath report\n\n");
     s.push_str(&format!("Command: `{}`\n\n", r.command.join(" ")));
+    if let Some(c) = &r.check {
+        s.push_str(&format!("Check command: `{}`\n\n", c));
+    }
     s.push_str(&format!(
         "Baseline: {}, {} ms, {} call sites, {} traced calls\n\n",
         r.baseline.exit, r.baseline.duration_ms, r.baseline.sites, r.baseline.calls
@@ -186,10 +230,11 @@ pub fn markdown(r: &Report) -> String {
     s.push_str("\n## Stacks\n\n");
     for x in r.runs.iter().filter(|x| x.finding) {
         s.push_str(&format!(
-            "### {} {} {} ({}), occurrence {} of {}{}\n\n```\n",
+            "### {} {} {}{} ({}), occurrence {} of {}{}\n\n```\n",
             x.id,
             x.outcome,
             x.syscall,
+            x.target.as_ref().map(|t| format!(" on {}", t)).unwrap_or_default(),
             x.errno,
             x.occurrence,
             x.of,

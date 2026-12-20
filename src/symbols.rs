@@ -224,13 +224,20 @@ pub fn public_name(n: &str) -> String {
     if n.starts_with("__libc_start") {
         return "exit".to_string();
     }
-    let mut t = n.trim_start_matches('_');
-    if let Some(x) = t.strip_suffix("_chk") {
-        t = x;
-    }
-    for p in ["IO_new_", "IO_", "GI_", "libc_"] {
-        if let Some(x) = t.strip_prefix(p) {
+    let mut t = n;
+    loop {
+        let before = t;
+        t = t.trim_start_matches('_');
+        for p in ["GI_", "IO_new_", "IO_", "libc_"] {
+            if let Some(x) = t.strip_prefix(p) {
+                t = x;
+            }
+        }
+        if let Some(x) = t.strip_suffix("_chk") {
             t = x;
+        }
+        if t == before {
+            break;
         }
     }
     t.to_string()

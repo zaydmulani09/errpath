@@ -33,6 +33,9 @@ options:
       --include-loader  also fail calls the dynamic loader makes before main
       --max-runs N    stop planning after N injections
       --debuginfod    fetch missing debug info with debuginfod-find for symbol names
+      --check CMD     shell command run in the working copy after a run that exits 0 with
+                      different bytes; if its output matches the clean run, the
+                      difference is treated as harmless
   -o, --out DIR       where report.json and report.md are written (default: .errpath)
       --all           list every run, not only crashes, hangs and silent data loss
       --json          print the JSON report on stdout instead of the table
@@ -94,6 +97,7 @@ fn run_cmd(args: &[String]) {
         debuginfod: false,
         quiet: false,
         out: PathBuf::from(".errpath"),
+        check: None,
     };
     let mut all = false;
     let mut json = false;
@@ -154,6 +158,7 @@ fn run_cmd(args: &[String]) {
             }
             "--depth" => cfg.depth = take(args, &mut i, a).parse().unwrap_or_else(|_| die("bad --depth")),
             "--include-loader" => cfg.include_loader = true,
+            "--check" => cfg.check = Some(take(args, &mut i, a)),
             "--max-runs" => cfg.max_runs = Some(take(args, &mut i, a).parse().unwrap_or_else(|_| die("bad --max-runs"))),
             "--debuginfod" => cfg.debuginfod = true,
             "-o" | "--out" => cfg.out = PathBuf::from(take(args, &mut i, a)),
@@ -267,19 +272,21 @@ fn replay_cmd(args: &[String]) {
         debuginfod: false,
         quiet: true,
         out: PathBuf::from(".errpath"),
+        check: r.check.clone(),
     };
     if !Path::new(&cfg.workdir).is_dir() {
         die(&format!("working directory {} is gone", cfg.workdir.display()));
     }
     let runner = explore::Runner::new(&cfg).unwrap_or_else(|e| die(&e));
     let later = if run.persistent { " and every later one" } else { "" };
+    let on = run.target.as_ref().map(|t| format!(" on {}", t)).unwrap_or_default();
     println!(
-        "replay {}: {} fails with {} at {}",
-        id, run.syscall, run.errno, run.site.call_site
+        "replay {}: {}{} fails with {} at {}",
+        id, run.syscall, on, run.errno, run.site.call_site
     );
     println!("  occurrence {} of {}{}", run.occurrence, run.of, later);
     println!("  command: {}", r.command.join(" "));
-    let base = explore::baseline(&runner, &[run.family]).unwrap_or_else(|e| {
+    let base = explore::baseline(&runner, &[run.family], cfg.check.as_deref()).unwrap_or_else(|e| {
         runner.cleanup();
         die(&e)
     });
@@ -290,12 +297,12 @@ fn replay_cmd(args: &[String]) {
             runner.cleanup();
             die(&e)
         });
-    let mut v = explore::classify(&base, &run.injection, &cap, timeout);
+    let mut v = explore::classify(&base, &run.injection, &cap, timeout, cfg.check.as_deref());
     if v.outcome == "crash" {
         if let Some(cf) = &cap.result.crash_frames {
             let mut sym = symbols::Symbolizer::new(false);
             v.detail = format!(
-                "{} at {}",
+                "{} {}",
                 v.detail,
                 explore::crash_where(&mut sym, cf, &runner.program.to_string_lossy())
             );

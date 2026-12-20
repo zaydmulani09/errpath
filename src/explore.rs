@@ -44,6 +44,7 @@ pub struct Config {
     pub debuginfod: bool,
     pub quiet: bool,
     pub out: PathBuf,
+    pub check: Option<String>,
 }
 
 pub const SKIP: &[&str] = &[".errpath"];
@@ -200,6 +201,36 @@ pub struct Baseline {
     pub stdout_noisy: bool,
     pub sites: HashMap<u64, Site>,
     pub calls: u64,
+    pub check: Option<(i32, Vec<u8>)>,
+}
+
+pub fn run_check(cmd: &str, dir: &Path) -> Option<(i32, Vec<u8>)> {
+    let out = dir.parent()?.join("check.out");
+    let f = std::fs::File::create(&out).ok()?;
+    let mut child = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(cmd)
+        .current_dir(dir)
+        .stdin(std::process::Stdio::null())
+        .stdout(f.try_clone().ok()?)
+        .stderr(f)
+        .spawn()
+        .ok()?;
+    let start = std::time::Instant::now();
+    let code = loop {
+        if let Ok(Some(st)) = child.try_wait() {
+            break st.code().unwrap_or(-1);
+        }
+        if start.elapsed() > Duration::from_secs(60) {
+            let _ = child.kill();
+            let _ = child.wait();
+            break -2;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    let data = std::fs::read(&out).ok()?;
+    let _ = std::fs::remove_file(&out);
+    Some((code, data))
 }
 
 pub fn exit_text(e: &Exit) -> String {
@@ -211,7 +242,7 @@ pub fn exit_text(e: &Exit) -> String {
     }
 }
 
-pub fn baseline(runner: &Runner, families: &[Family]) -> Result<Baseline, String> {
+pub fn baseline(runner: &Runner, families: &[Family], check: Option<&str>) -> Result<Baseline, String> {
     let limit = Duration::from_secs(300);
     let a = runner.run(Mode::Record(families.to_vec()), limit, true)?;
     let ea = a.result.exit.clone().unwrap_or(Exit::Failed("no status".into()));
@@ -227,9 +258,14 @@ pub fn baseline(runner: &Runner, families: &[Family]) -> Result<Baseline, String
         _ => {}
     }
     let data = workdir::keep_contents(&a.root, &a.tree, 256 << 20);
+    let check_a = check.and_then(|c| run_check(c, &a.root));
     runner.cleanup_run(&a);
     let b = runner.run(Mode::Record(families.to_vec()), limit, false)?;
+    let check_b = check.and_then(|c| run_check(c, &b.root));
     runner.cleanup_run(&b);
+    if check.is_some() && check_a != check_b {
+        return Err("the --check command gives different output on two clean runs".into());
+    }
     let noise = workdir::tree_noise(&a.tree, &b.tree);
     let stdout_noisy = a.stdout != b.stdout;
     let mut sites = a.result.sites.clone();
@@ -248,10 +284,12 @@ pub fn baseline(runner: &Runner, families: &[Family]) -> Result<Baseline, String
         stdout_noisy,
         sites,
         calls: a.result.calls,
+        check: check_a,
     })
 }
 
 pub struct Verdict {
+    pub target: Option<String>,
     pub outcome: &'static str,
     pub detail: String,
     pub changes: Vec<String>,
@@ -268,11 +306,13 @@ fn last_line(b: &[u8]) -> String {
         .to_string()
 }
 
-pub fn classify(base: &Baseline, inj: &Injection, cap: &Capture, timeout: Duration) -> Verdict {
+pub fn classify(base: &Baseline, inj: &Injection, cap: &Capture, timeout: Duration, check: Option<&str>) -> Verdict {
     let r = &cap.result;
     let exit = r.exit.clone().unwrap_or(Exit::Failed("no status".into()));
     let exit_s = exit_text(&exit);
+    let target = r.injected_target.as_deref().map(|t| short_target(t, cap));
     let mk = |o: &'static str, d: String, c: Vec<String>| Verdict {
+        target: target.clone(),
         outcome: o,
         detail: d,
         changes: c,
@@ -280,6 +320,13 @@ pub fn classify(base: &Baseline, inj: &Injection, cap: &Capture, timeout: Durati
     };
     if let Exit::Failed(m) = &exit {
         return mk("failed", m.clone(), vec![]);
+    }
+    if r.injected == 0 && r.clean_skips > 0 && !matches!(exit, Exit::Timeout) {
+        return mk(
+            "ok",
+            "close() here only ran on files with no unsynced writes, nothing to fail".into(),
+            vec![],
+        );
     }
     if r.injected == 0 && !matches!(exit, Exit::Timeout) {
         return mk("not-reached", "the call site was not reached in this run".into(), vec![]);
@@ -293,7 +340,13 @@ pub fn classify(base: &Baseline, inj: &Injection, cap: &Capture, timeout: Durati
     }
     if let Some((sig, name)) = r.crashes.first() {
         let who = if name.is_empty() { String::new() } else { format!(" in {}", name) };
-        return mk("crash", format!("{}{}", sys::signal_name(*sig), who), vec![]);
+        let msg = last_line(&cap.stderr);
+        let said = if msg.is_empty() || cap.stderr == base.stderr {
+            String::new()
+        } else {
+            format!(" (stderr: {})", msg)
+        };
+        return mk("crash", format!("{}{}{}", sys::signal_name(*sig), who, said), vec![]);
     }
     if let Exit::Signal(s) = exit {
         if sys::crash_signal(s) {
@@ -325,23 +378,39 @@ pub fn classify(base: &Baseline, inj: &Injection, cap: &Capture, timeout: Durati
     let syscall = r.injected_nr.map(sys::syscall_name).unwrap_or_default();
     if code == 0 || code == base_code {
         if !changes.is_empty() {
+            if let (Some(cmd), Some(bc)) = (check, &base.check) {
+                if run_check(cmd, &cap.root).as_ref() == Some(bc) {
+                    return mk(
+                        "ok",
+                        format!("exit {}, bytes differ ({}) but the check command agrees", code, changes[0]),
+                        changes,
+                    );
+                }
+            }
             let more = if changes.len() > 1 {
                 format!(" (+{} more)", changes.len() - 1)
             } else {
                 String::new()
             };
             return mk(
-                "silent",
+                if warned { "warned" } else { "silent" },
                 format!("exit {}, {}{}{}", code, changes[0], more, warn),
                 changes,
             );
         }
         if code == 0 && matches!(inj.family, Family::Sync | Family::Close) {
+            let call = match &target {
+                Some(t) => format!("{}({})", syscall, t),
+                None => syscall.clone(),
+            };
+            if r.injected_size.unwrap_or(0) == 0 {
+                return mk("ok", format!("exit 0, {} failed on an empty or non-regular file", call), changes);
+            }
             return mk(
-                "silent",
+                if warned { "warned" } else { "silent" },
                 format!(
                     "{} returned {}, program still exited 0{}",
-                    syscall,
+                    call,
                     sys::errno_name(inj.errno),
                     warn
                 ),
@@ -376,6 +445,24 @@ pub fn classify(base: &Baseline, inj: &Injection, cap: &Capture, timeout: Durati
         format!("exit {}: {}", code, msg)
     };
     mk("error", detail, changes)
+}
+
+fn short_target(t: &str, cap: &Capture) -> String {
+    let root = cap.root.to_string_lossy().to_string();
+    let dir = cap.dir.to_string_lossy().to_string();
+    if t == format!("{}/stdout", dir) {
+        return "stdout".into();
+    }
+    if t == format!("{}/stderr", dir) {
+        return "stderr".into();
+    }
+    if let Some(x) = t.strip_prefix(&format!("{}/", root)) {
+        return x.to_string();
+    }
+    if t == root {
+        return ".".into();
+    }
+    t.to_string()
 }
 
 pub struct Plan {
@@ -472,21 +559,32 @@ struct Done {
     frames: Option<Vec<crate::unwind::Frame>>,
     crash: Option<Vec<crate::unwind::Frame>>,
     stderr: String,
+    target: Option<String>,
 }
 
 pub fn crash_where(sym: &mut Symbolizer, frames: &[crate::unwind::Frame], prog: &str) -> String {
     let v = sym.view(frames, "", prog);
-    match v.frames.first() {
-        Some(f) => {
-            let first = crate::symbols::frame_text(f, prog);
-            if v.call_site != first && !v.call_site.is_empty() && v.call_site != "?" {
-                format!("{} from {}", first, v.call_site)
-            } else {
-                first
-            }
-        }
-        None => "?".to_string(),
+    let app = frames
+        .iter()
+        .position(|f| f.module != "?" && !crate::unwind::is_runtime(&f.module));
+    match app {
+        Some(0) => format!("at {}", v.call_site),
+        Some(_) => format!("in {}() called from {}", short_func(&v.via), v.call_site),
+        None => match v.frames.first() {
+            Some(f) => format!("at {}", crate::symbols::frame_text(f, prog)),
+            None => String::new(),
+        },
     }
+}
+
+fn short_func(n: &str) -> String {
+    let mut t = n.to_string();
+    for cut in ["_avx", "_sse", "_evex", "_erms", "_unaligned"] {
+        if let Some(i) = t.find(cut) {
+            t.truncate(i);
+        }
+    }
+    t
 }
 
 pub fn explore(cfg: &Config) -> Result<Report, String> {
@@ -512,7 +610,7 @@ fn progress(cfg: &Config, msg: &str) {
 fn explore_with(cfg: &Config, runner: &Runner) -> Result<Report, String> {
     let families = families_for(cfg);
     progress(cfg, "recording clean runs...");
-    let base = baseline(runner, &families)?;
+    let base = baseline(runner, &families, cfg.check.as_deref())?;
     let timeout = cfg.timeout.unwrap_or_else(|| default_timeout(&base));
     let plans = plan(cfg, &base.sites);
     let total = plans.len();
@@ -543,8 +641,9 @@ fn explore_with(cfg: &Config, runner: &Runner) -> Result<Report, String> {
                 let p = &plans[i];
                 match runner.run(Mode::Inject(p.inj.clone()), timeout, false) {
                     Ok(cap) => {
-                        let verdict = classify(&base, &p.inj, &cap, timeout);
+                        let verdict = classify(&base, &p.inj, &cap, timeout, cfg.check.as_deref());
                         let done = Done {
+                            target: verdict.target.clone(),
                             verdict,
                             injected: cap.result.injected,
                             nr: cap.result.injected_nr,
@@ -583,15 +682,16 @@ fn explore_with(cfg: &Config, runner: &Runner) -> Result<Report, String> {
         let mut detail = d.verdict.detail;
         if d.verdict.outcome == "crash" {
             if let Some(cf) = &d.crash {
-                detail = format!("{} at {}", detail, crash_where(&mut sym, cf, &prog));
+                detail = format!("{} {}", detail, crash_where(&mut sym, cf, &prog));
             }
         }
-        let finding = matches!(d.verdict.outcome, "crash" | "hang" | "silent" | "lost-input");
+        let finding = matches!(d.verdict.outcome, "crash" | "hang" | "silent" | "warned" | "lost-input");
         runs.push(RunRecord {
             id: 0,
             outcome: d.verdict.outcome.to_string(),
             finding,
             syscall,
+            target: d.target,
             family: p.inj.family,
             errno: sys::errno_name(p.inj.errno),
             occurrence: p.inj.nth,
@@ -638,6 +738,7 @@ fn explore_with(cfg: &Config, runner: &Runner) -> Result<Report, String> {
         timeout_ms: timeout.as_millis() as u64,
         depth: cfg.depth,
         include_loader: cfg.include_loader,
+        check: cfg.check.clone(),
         baseline: BaselineInfo {
             exit: exit_text(&base.exit),
             duration_ms: base.duration.as_millis() as u64,

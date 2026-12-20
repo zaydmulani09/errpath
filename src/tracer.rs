@@ -67,7 +67,9 @@ pub struct RunResult {
     pub injected: u64,
     pub injected_nr: Option<i64>,
     pub injected_frames: Option<Vec<Frame>>,
-    pub injected_fd: Option<i64>,
+    pub clean_skips: u64,
+    pub injected_target: Option<String>,
+    pub injected_size: Option<u64>,
     pub crash_frames: Option<Vec<Frame>>,
 }
 
@@ -84,7 +86,12 @@ pub fn fnv(mut h: u64, bytes: &[u8]) -> u64 {
 
 pub fn site_key(family: Family, frames: &[Frame], depth: usize) -> (u64, bool) {
     let known: Vec<&Frame> = frames.iter().filter(|f| f.module != "?").collect();
-    let loader = known.iter().all(|f| is_loader(&f.module));
+    let loader = match known.first() {
+        Some(f) if is_loader(&f.module) => !known
+            .iter()
+            .any(|f| is_runtime(&f.module) && !is_loader(&f.module)),
+        _ => false,
+    };
     let app: Vec<&Frame> = known
         .iter()
         .copied()
@@ -115,6 +122,35 @@ fn fd_writable(pid: i32, fd: u64) -> bool {
         }
     }
     false
+}
+
+fn target(p: i32, nr: i64, regs: &libc::user_regs_struct) -> (Option<String>, Option<u64>) {
+    if sys::fd_arg(nr) {
+        let fd = regs.rdi as i64;
+        let link = std::fs::read_link(format!("/proc/{}/fd/{}", p, fd))
+            .map(|l| l.to_string_lossy().to_string())
+            .ok();
+        let size = std::fs::metadata(format!("/proc/{}/fd/{}", p, fd))
+            .ok()
+            .filter(|m| m.is_file())
+            .map(|m| m.len());
+        return (link, size);
+    }
+    if let Some(i) = sys::path_arg(nr) {
+        let addr = [regs.rdi, regs.rsi, regs.rdx][i];
+        let mut mem = crate::unwind::Mem::new(p);
+        let mut bytes = Vec::new();
+        for k in 0..4096u64 {
+            match mem.byte(addr + k) {
+                Some(0) | None => break,
+                Some(b) => bytes.push(b),
+            }
+        }
+        if !bytes.is_empty() {
+            return (Some(String::from_utf8_lossy(&bytes).to_string()), None);
+        }
+    }
+    (None, None)
 }
 
 fn read_tgid(pid: i32) -> i32 {
@@ -225,6 +261,7 @@ pub fn run(spec: &Spec) -> RunResult {
     let mut res = RunResult::default();
     let families = match &spec.mode {
         Mode::Record(f) => f.clone(),
+        Mode::Inject(i) if i.family == Family::Close => vec![Family::Close, Family::Write, Family::Sync],
         Mode::Inject(i) => vec![i.family],
     };
     let filter = trace_filter(&family_nrs(&families));
@@ -314,6 +351,7 @@ pub fn run(spec: &Spec) -> RunResult {
     let mut tgids: HashMap<i32, i32> = HashMap::from([(pid, pid)]);
     let mut spaces: HashMap<i32, Space> = HashMap::new();
     let mut pending: HashMap<i32, (Option<i64>, Option<u64>)> = HashMap::new();
+    let mut dirty: HashSet<(i32, u64)> = HashSet::new();
     let mut crash_comm: HashMap<i32, String> = HashMap::new();
     let mut started = false;
     let mut main_done = false;
@@ -412,7 +450,7 @@ pub fn run(spec: &Spec) -> RunResult {
         }
         if event == libc::PTRACE_EVENT_SECCOMP {
             if started {
-                handle_syscall(spec, p, &mut tgids, &mut spaces, &mut pending, &mut res);
+                handle_syscall(spec, p, &mut tgids, &mut spaces, &mut pending, &mut dirty, &mut res);
             } else {
                 cont(p, 0);
             }
@@ -479,6 +517,7 @@ fn handle_syscall(
     tgids: &mut HashMap<i32, i32>,
     spaces: &mut HashMap<i32, Space>,
     pending: &mut HashMap<i32, (Option<i64>, Option<u64>)>,
+    dirty: &mut HashSet<(i32, u64)>,
     res: &mut RunResult,
 ) {
     let Some(mut regs) = getregs(p) else {
@@ -491,6 +530,18 @@ fn handle_syscall(
         return;
     };
     let t = *tgids.entry(p).or_insert_with(|| read_tgid(p));
+    if let Mode::Inject(inj) = &spec.mode {
+        if inj.family == Family::Close && fam != Family::Close {
+            if fam == Family::Write {
+                dirty.insert((t, regs.rdi));
+            } else if fam == Family::Sync && nr != libc::SYS_msync {
+                dirty.remove(&(t, regs.rdi));
+            }
+            cont(p, 0);
+            return;
+        }
+    }
+    let was_dirty = fam == Family::Close && dirty.remove(&(t, regs.rdi));
     let space = spaces.entry(t).or_default();
     let frames = space.stack(p, regs.rip, regs.rsp, regs.rbp);
     let (key, loader) = site_key(fam, &frames, spec.depth);
@@ -535,11 +586,18 @@ fn handle_syscall(
                 cont(p, 0);
                 return;
             }
+            if fam == Family::Close && !was_dirty {
+                res.clean_skips += 1;
+                cont(p, 0);
+                return;
+            }
             res.injected += 1;
             if res.injected_frames.is_none() {
                 res.injected_frames = Some(frames);
                 res.injected_nr = Some(nr);
-                res.injected_fd = Some(regs.rdi as i64);
+                let (t, size) = target(p, nr, &regs);
+                res.injected_target = t;
+                res.injected_size = size;
             }
             if nr == libc::SYS_brk {
                 pending.insert(p, (None, Some(regs.rdi)));
