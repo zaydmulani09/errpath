@@ -115,6 +115,8 @@ Options:
       --json          print the JSON report on stdout instead of the table
 ```
 
+Shell commands work too, and every process in the tree is traced. `errpath -- sh -c 'sort -n in.txt | gzip > out.gz'` reports 14 `warned` runs: sort fails and prints a message, gzip compresses whatever arrived, and the pipeline exits 0 because the shell only reports the status of the last command.
+
 `errpath show [--all]` prints the table of the last report again. The exit status is 0 when nothing was found, 1 when there are findings and 2 when errpath itself failed, so it can gate a CI job.
 
 ## How it works

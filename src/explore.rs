@@ -537,6 +537,11 @@ pub fn classify(
 }
 
 fn short_target(t: &str, cap: &Capture) -> String {
+    for kind in ["pipe:", "socket:", "anon_inode:"] {
+        if t.starts_with(kind) {
+            return kind.trim_end_matches(':').to_string();
+        }
+    }
     let root = cap.root.to_string_lossy().to_string();
     let dir = cap.dir.to_string_lossy().to_string();
     if t == format!("{}/stdout", dir) {
