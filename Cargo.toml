@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2021"
 description = "Fail every system call site of an unmodified program, one at a time, and report crashes, hangs and silent data loss"
 license = "MIT"
+repository = "https://github.com/zaydmulani09/errpath"
+readme = "README.md"
+keywords = ["fault-injection", "syscall", "ptrace", "testing", "linux"]
+categories = ["command-line-utilities", "development-tools::testing"]
+exclude = ["/docs", "/demo", "/bench", "/.github"]
 
 [dependencies]
 addr2line = "0.27.1"
