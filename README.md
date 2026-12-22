@@ -17,7 +17,7 @@ curl -fsSL https://github.com/zaydmulani09/errpath/releases/latest/download/errp
 Or build it with Rust:
 
 ```
-cargo install --locked --git https://github.com/zaydmulani09/errpath
+cargo install --locked errpath
 ```
 
 It needs a kernel with seccomp filters and `PTRACE_O_TRACESECCOMP` (anything from the last ten years; developed on 6.18). The tests also need a C compiler (`cc`).
