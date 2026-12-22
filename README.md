@@ -6,6 +6,24 @@
 
 The recording is also in [docs/demo.mp4](docs/demo.mp4).
 
+## Install
+
+x86_64 Linux only. This puts a static binary in the current directory:
+
+```
+curl -fsSL https://github.com/zaydmulani09/errpath/releases/latest/download/errpath-x86_64-linux.tar.gz | tar xz errpath
+```
+
+Or build it with Rust:
+
+```
+cargo install --locked --git https://github.com/zaydmulani09/errpath
+```
+
+It needs a kernel with seccomp filters and `PTRACE_O_TRACESECCOMP` (anything from the last ten years; developed on 6.18). The tests also need a C compiler (`cc`).
+
+For function names in stripped distro binaries, install `debuginfod` (Ubuntu: `apt install debuginfod`), set `DEBUGINFOD_URLS` and pass `--debuginfod`. Without it errpath still prints `module+offset`, which you can feed to `addr2line` later. Debug files under `/usr/lib/debug/.build-id` are used automatically.
+
 ## What it does
 
 Most programs are only ever run on machines where `write` succeeds, `malloc` returns memory and `close` is a formality. The code that handles the other cases is rarely executed and often wrong. errpath executes it on purpose:
@@ -25,18 +43,6 @@ Most programs are only ever run on machines where `write` succeeds, `malloc` ret
 | `ok` | exit 0 and identical output, the program recovered |
 
 The first five are findings. Each one gets an id, and `errpath replay <id>` reruns exactly that failure so you can look at it, attach a debugger, or check a fix.
-
-## Install
-
-Requirements: Linux on x86_64, a kernel with seccomp filters and `PTRACE_O_TRACESECCOMP` (anything from the last ten years; developed on 6.18), and a Rust toolchain.
-
-```
-cargo install --path .
-```
-
-or `cargo build --release` and use `target/release/errpath`. The tests also need a C compiler (`cc`).
-
-For function names in stripped distro binaries, install `debuginfod` (Ubuntu: `apt install debuginfod`), set `DEBUGINFOD_URLS` and pass `--debuginfod`. Without it errpath still prints `module+offset`, which you can feed to `addr2line` later. Debug files under `/usr/lib/debug/.build-id` are used automatically.
 
 ## Usage
 
@@ -167,9 +173,9 @@ Two full runs of the script gave the same counts. gzip, bzip2, xz, cp, sort, spl
 
 What the findings are, as observed behavior with the versions above. These are results of injected failures, not bug reports, and some of them are reasonable design choices. To look at one yourself, run the script and then `cd /tmp/errpath-real-tools/<tool>/w && errpath replay <id> --report ../report/report.json`.
 
-- **sqlite3, ids 1 and 2.** When writing query results to stdout fails with `ENOSPC` or `EIO`, the shell prints nothing and exits 0. The same happens outside errpath: `sqlite3 shop.db < report.sql > /dev/full; echo $?` prints `0` (shown at the end of the demo). Ids 3 and 4: if reading the SQL script from stdin fails, the shell treats it as end of input, runs nothing and exits 0. (The `EINTR` variant needs a signal handler installed without `SA_RESTART`, which the shell does not normally have, so id 3 is less realistic than id 4.)
-- **unzip -p, ids 1 to 4.** Write errors on stdout are ignored: the extracted data is cut off at 43358 or 65536 of 108894 bytes and unzip exits 0. Confirmed without errpath with `unzip -p arch.zip docs/a.txt > /dev/full; echo $?`, which prints `0`. In plain `unzip arch.zip`, ids 1 to 8 are the same ignored stdout errors, which only lose the progress lines. Id 9: the result of `fclose` on an extracted file is ignored (`extract.c:2122`), so a delayed write error (`EIO` from `close`, as NFS reports it) is not noticed.
-- **zip -r, ids 2 to 6.** If the directory cannot be opened or read, zip stores an empty directory entry and exits 0 without a warning. Confirmed without errpath: as a non-root user, `zip -r out.zip docs` with an unreadable `docs` exits 0 and `unzip -l` lists only `docs/`. Ids 8 and 9: an `EIO` while reading an input file is reported as `zip warning: file size changed while zipping` on stdout, the entry is stored with the wrong content and the exit status is 0. Ids 10, 11, 13 and 14 are ignored stdout write errors. Id 1: an `EIO` from `fstatat` on one input file leaves an archive of 160 bytes instead of 45584, with exit 0. Id 12: the same error on the directory gives a smaller archive and exit 0. Id 7 is the `EINTR` version of ids 8 and 9 (see the note on realism below).
+- **sqlite3, ids 1 and 2.** When writing query results to stdout fails with `ENOSPC` or `EIO`, the shell prints nothing and exits 0. The same happens outside errpath: `sqlite3 shop.db < report.sql > /dev/full; echo $?` prints `0` (shown at the end of the demo). The official 3.55.0 binary does the same, and `sqlite3 shop.db .dump > backup.sql` on a disk that fills up leaves a truncated backup with exit 0. Ids 3 and 4: if reading the SQL script from stdin fails, the shell treats it as end of input, runs nothing and exits 0. (The `EINTR` variant needs a signal handler installed without `SA_RESTART`, which the shell does not normally have, so id 3 is less realistic than id 4.)
+- **unzip -p, ids 1 to 4.** Write errors on stdout are ignored: the extracted data is cut off at 43358 or 65536 of 108894 bytes and unzip exits 0. Confirmed without errpath with `unzip -p arch.zip docs/a.txt > /dev/full; echo $?`, which prints `0`. Someone else had already reported this one to Debian, with a patch, in [#1157635](https://bugs.debian.org/cgi-bin/bugreport.cgi?bug=1157635). In plain `unzip arch.zip`, ids 1 to 8 are the same ignored stdout errors, which only lose the progress lines. Id 9: the result of `fclose` on an extracted file is ignored (`extract.c:2122`), so a delayed write error (`EIO` from `close`, as NFS reports it) is not noticed.
+- **zip -r, ids 2 to 6.** If the directory cannot be opened or read, zip stores an empty directory entry and exits 0 without a warning. Confirmed without errpath: as a non-root user, `zip -r out.zip docs` with an unreadable `docs` exits 0 and `unzip -l` lists only `docs/`. This was also already reported to Debian, in [#1157634](https://bugs.debian.org/cgi-bin/bugreport.cgi?bug=1157634). Ids 8 and 9: an `EIO` while reading an input file is reported as `zip warning: file size changed while zipping` on stdout, the entry is stored with the wrong content and the exit status is 0. Ids 10, 11, 13 and 14 are ignored stdout write errors. Id 1: an `EIO` from `fstatat` on one input file leaves an archive of 160 bytes instead of 45584, with exit 0. Id 12: the same error on the directory gives a smaller archive and exit 0. Id 7 is the `EINTR` version of ids 8 and 9 (see the note on realism below).
 - **patch, id 1.** If the first heap allocation fails, patch prints `out of memory` and then dies with SIGSEGV. Confirmed without errpath: `prlimit --data=150000 patch -p0 -i fix.patch -o out.txt` also prints `out of memory` and segfaults. (The run uses `--ignore-stdout` because patch prints a harmless note on stdout when `faccessat` fails.)
 - **jq, ids 1 to 5.** On allocation failure jq prints `jq: error: cannot allocate memory` and calls `abort()`. That is deliberate in jq's allocator wrapper; errpath lists it as a crash because the process dies by SIGABRT.
 - **git.** Ids 3 to 7: when unlinking a temporary object or a lock file fails, git warns and exits 0, leaving the file behind. Id 2: the `fclose` result for `.git/COMMIT_EDITMSG` is ignored. Id 1 only happens if `.git/index` disappears between two calls, which is unlikely. Ids 8 and 9 are flagged as `lost-input` because the previous commit message in `.git/COMMIT_EDITMSG` is overwritten before the write fails; that file is scratch space, so nothing of value is lost.
