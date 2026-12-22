@@ -171,7 +171,13 @@ fn comm(pid: i32) -> String {
         .unwrap_or_default()
 }
 
-unsafe fn pt(req: libc::c_uint, pid: i32, addr: usize, data: usize) -> libc::c_long {
+// glibc and musl declare ptrace's request argument with different signs.
+#[cfg(target_env = "musl")]
+type PtraceRequest = libc::c_int;
+#[cfg(not(target_env = "musl"))]
+type PtraceRequest = libc::c_uint;
+
+unsafe fn pt(req: PtraceRequest, pid: i32, addr: usize, data: usize) -> libc::c_long {
     libc::ptrace(
         req,
         pid,
